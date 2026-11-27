@@ -1,0 +1,41 @@
+repository = "example-org/private-ci"
+state_dir = "/var/lib/github-runner-pool"
+runner_prefix = "ghrp-example"
+runner_group_id = 1
+poll_seconds = 60
+idle_seconds = 600
+allowed_branches = ["main"]
+allowed_workflows = [".github/workflows/example.yml"]
+
+[pressure]
+cpu_some = 55
+memory_full = 3
+io_some = 35
+
+[profiles.light]
+label = "pool-512m"
+memory_mib = 512
+disk_mib = 3072
+hosts = ["host-a", "host-b"]
+
+[profiles.build]
+label = "pool-4g"
+memory_mib = 4096
+disk_mib = 8192
+hosts = ["host-b", "host-a"]
+
+[hosts.host-a]
+command = ["sudo", "-n", "/usr/local/sbin/runner-pool-worker"]
+labels = ["x64"]
+memory_budget_mib = 8192
+memory_floor_mib = 2048
+disk_floor_mib = 10240
+max_runners = 4
+
+[hosts.host-b]
+command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", "runner-pool@host-b.example.test"]
+labels = ["x64"]
+memory_budget_mib = 12288
+memory_floor_mib = 3072
+disk_floor_mib = 10240
+max_runners = 4

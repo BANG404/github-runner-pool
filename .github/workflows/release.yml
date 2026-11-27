@@ -1,0 +1,165 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag matching the package version, such as v0.1.0
+        required: true
+        type: string
+      source_revision:
+        description: Full commit SHA on main to verify and publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  request:
+    name: Validate release request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate branch and revision
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ inputs.source_revision }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || "$SOURCE_REVISION" != "$GITHUB_SHA" ]]; then
+            echo 'Dispatch on main with its full source revision.' >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Provide a stable vMAJOR.MINOR.PATCH tag.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Match the requested tag to the package version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import os
+          import tomllib
+
+          with open('pyproject.toml', 'rb') as source:
+              version = tomllib.load(source)['project']['version']
+          if os.environ['RELEASE_TAG'] != f'v{version}':
+              raise SystemExit(f'Release tag must match the package version v{version}.')
+          PY
+
+  verify:
+    name: Verify source
+    needs: request
+    uses: ./.github/workflows/verify.yml
+
+  package:
+    name: Build and verify release archive
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Archive the verified commit
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          directory="github-runner-pool-$RELEASE_TAG"
+          mkdir dist
+          git archive --format=tar --prefix="$directory/" "$GITHUB_SHA" \
+            | gzip -n > "dist/$directory.tar.gz"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          metadata = {
+              'archive': f"github-runner-pool-{os.environ['RELEASE_TAG']}.tar.gz",
+              'repository': os.environ['GITHUB_REPOSITORY'],
+              'source_revision': os.environ['GITHUB_SHA'],
+              'tag': os.environ['RELEASE_TAG'],
+              'workflow_run_id': os.environ['GITHUB_RUN_ID'],
+              'workflow_run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+          }
+          Path('dist/build-info.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+          PY
+          (cd dist && sha256sum "$directory.tar.gz" build-info.json > SHA256SUMS.txt)
+          unpacked=$(mktemp -d)
+          tar -xzf "dist/$directory.tar.gz" -C "$unpacked"
+          cd "$unpacked/$directory"
+          test -f LICENSE
+          python -m runner_pool validate examples/pool.toml
+          python -m runner_pool --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist/
+      - name: Verify, tag, and publish the archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        working-directory: dist
+        run: |
+          archive="github-runner-pool-$RELEASE_TAG.tar.gz"
+          sha256sum --check SHA256SUMS.txt
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg tag "$RELEASE_TAG" --arg archive "$archive" \
+            '.repository == $repo and .source_revision == $revision and .workflow_run_id == $run
+              and .tag == $tag and .archive == $archive' \
+            build-info.json > /dev/null
+          ref="refs/tags/$RELEASE_TAG"
+          endpoint="repos/$GITHUB_REPOSITORY/git"
+          object=$(gh api "$endpoint/matching-refs/tags/$RELEASE_TAG" \
+            | jq -c --arg ref "$ref" '.[] | select(.ref == $ref) | .object')
+          if [[ -z "$object" ]]; then
+            object=$(gh api --method POST "$endpoint/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --jq .object)
+          fi
+          type=$(jq -r .type <<< "$object")
+          sha=$(jq -r .sha <<< "$object")
+          while [[ "$type" == tag ]]; do
+            object=$(gh api "$endpoint/tags/$sha" --jq .object)
+            type=$(jq -r .type <<< "$object")
+            sha=$(jq -r .sha <<< "$object")
+          done
+          if [[ "$type" != commit || "$sha" != "$GITHUB_SHA" ]]; then
+            echo 'The release tag points to a different source revision.' >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" "$archive" SHA256SUMS.txt build-info.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

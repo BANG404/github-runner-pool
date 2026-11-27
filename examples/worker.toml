@@ -1,0 +1,14 @@
+state_dir = "/var/lib/runner-pool-worker"
+runner_source = "/opt/actions-runner"
+runner_user = "gha-runner"
+slice = "runner-pool.slice"
+
+[profiles.light]
+memory_mib = 512
+cpu_weight = 160
+tasks_max = 1024
+
+[profiles.build]
+memory_mib = 4096
+cpu_weight = 100
+tasks_max = 2048

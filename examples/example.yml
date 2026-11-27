@@ -1,0 +1,30 @@
+name: Runner Pool smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  light:
+    if: github.event.repository.private
+    runs-on: [self-hosted, linux, x64, pool-512m]
+    timeout-minutes: 5
+    steps:
+      - name: Confirm native Linux runner
+        shell: bash
+        run: |
+          test "$(uname -s)" = Linux
+          printf 'Runner name %s\n' "$RUNNER_NAME"
+
+  build:
+    if: github.event.repository.private
+    runs-on: [self-hosted, linux, x64, pool-4g]
+    timeout-minutes: 5
+    steps:
+      - name: Confirm native Linux runner
+        shell: bash
+        run: |
+          test "$(uname -s)" = Linux
+          printf 'Runner name %s\n' "$RUNNER_NAME"

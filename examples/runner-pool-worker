@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd /opt/github-runner-pool
+exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -m runner_pool.worker /etc/runner-pool/worker.toml

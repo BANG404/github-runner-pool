@@ -1,0 +1,9 @@
+[Unit]
+Description=GitHub Runner Pool workers
+
+[Slice]
+MemoryAccounting=yes
+CPUAccounting=yes
+TasksAccounting=yes
+MemoryMax=8G
+CPUQuota=400%

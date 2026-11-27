@@ -1,0 +1,21 @@
+[Unit]
+Description=GitHub Runner Pool controller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=runner-pool-controller
+Group=runner-pool-controller
+WorkingDirectory=/opt/github-runner-pool
+StateDirectory=github-runner-pool
+StateDirectoryMode=0700
+UMask=0077
+LoadCredential=github-token:/etc/runner-pool/github-token
+Environment=GITHUB_TOKEN_FILE=%d/github-token
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m runner_pool run /etc/runner-pool/pool.toml --apply
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target
