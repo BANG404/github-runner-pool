@@ -26,7 +26,7 @@ LAUNCH_SCRIPT = """#!/bin/sh
 set -eu
 IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG < "$CREDENTIALS_DIRECTORY/jit"
 export ACTIONS_RUNNER_INPUT_JITCONFIG
-exec ./bin/Runner.Listener run
+exec ./run.sh
 """
 
 
@@ -319,9 +319,10 @@ def main():
         if config.state_dir.stat().st_mode & 0o011 != 0o011:
             raise ValueError("The worker state directory must allow Runner traversal (mode 0711).")
         require_root_path(config.runner_source, directory=True)
-        listener = config.runner_source / "bin" / "Runner.Listener"
-        if not listener.is_file() or not os.access(listener, os.X_OK):
-            raise ValueError("runner_source must contain an executable bin/Runner.Listener.")
+        for relative in ("bin/Runner.Listener", "run.sh"):
+            executable = config.runner_source / relative
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise ValueError(f"runner_source must contain an executable {relative}.")
         user = pwd.getpwnam(config.runner_user)
         if user.pw_uid == 0 or user.pw_gid == 0:
             raise ValueError("The Runner account must be unprivileged.")

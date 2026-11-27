@@ -11,7 +11,8 @@ GitHub Actions runner for each host's architecture, verify the checksum, and
 extract it at `/opt/actions-runner`. Install the runner's OS dependencies where
 required. Keep the distribution unconfigured and
 owned by root. The worker copies it into an independent lease directory for each
-runner. Keep a root-owned release checkout at `/opt/github-runner-pool`.
+runner. Use a current upstream distribution so that fresh leases start with a
+supported runner version. Keep a root-owned release checkout at `/opt/github-runner-pool`.
 Use canonical absolute paths. The worker configuration, runner distribution,
 and worker-state path and their parent directories must be root-owned and
 protected from group or public writes. The state path's parent must already
