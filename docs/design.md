@@ -48,6 +48,24 @@ must share the resource metrics that the admission policy uses. Shared
 physical hosts, virtualization and independent Docker resource limits require
 additional accounting.
 
+## Reuse the placement API
+
+Install the published release into the operator's environment to use
+`runner_pool.placement` in a separate controller. Pin the release version
+and verify its archive digest before installation.
+
+- `place_job(required, idle_slots, choices, check_capacity)` consumes one
+  matching idle slot or finds the first admissible host in the supplied order.
+  The result contains the selected idle runner or host and a mapping of the
+  hosts checked and blocked. Pass candidates whose labels satisfy the job.
+  The callback returns an operator-defined failure reason or `None`. Keep
+  queue priority, lease persistence and job launch in the calling controller.
+- `resources_blocked(...)` compares deployment-normalized resource data
+  in this order: reserved runner memory, available memory, required PSI,
+  then disk. Values exactly at their limit pass. Missing or invalid
+  required PSI blocks admission. Calculate shared host reservations and
+  external resource budgets before calling it.
+
 ## Worker protocol and lifecycle
 
 Each host entry provides an argument vector. A local command or SSH forced

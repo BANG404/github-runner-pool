@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .config import STANDARD
+from .placement import place_job, resources_blocked
 
 LOG = logging.getLogger(__name__)
 TAG = re.compile(r"[a-f0-9]{24}")
@@ -145,17 +146,18 @@ def blocked_reason(config, host_name, profile_name, snapshot, leases):
         return "worker profile mismatch"
     if host.max_runners is not None and len(resident) >= host.max_runners:
         return "Runner count limit"
-    if sum(lease.memory_mib for lease in resident.values()) + profile.memory_mib > host.memory_budget_mib:
-        return "Runner memory budget"
     charged = snapshot.get("lease_memory_mib", {})
     outstanding = sum(max(0, lease.memory_mib - charged.get(tag, 0)) for tag, lease in resident.items())
-    if snapshot["available_mib"] < host.memory_floor_mib + outstanding + profile.memory_mib:
-        return "available memory"
-    if snapshot["disk_free_mib"] < host.disk_floor_mib + sum(lease.disk_mib for lease in resident.values()) + profile.disk_mib:
-        return "available disk"
-    if any(snapshot[key] > maximum for key, maximum in config.pressure.items()):
-        return "host pressure"
-    return None
+    return resources_blocked(
+        reserved_memory_mib=sum(lease.memory_mib for lease in resident.values()) + profile.memory_mib,
+        memory_budget_mib=host.memory_budget_mib,
+        available_mib=snapshot["available_mib"],
+        required_available_mib=host.memory_floor_mib + outstanding + profile.memory_mib,
+        pressure=snapshot,
+        pressure_limits=config.pressure,
+        disk_free_mib=snapshot["disk_free_mib"],
+        required_disk_mib=host.disk_floor_mib + sum(lease.disk_mib for lease in resident.values()) + profile.disk_mib,
+    )
 
 
 class Controller:
@@ -275,33 +277,32 @@ class Controller:
                 continue
             profile_name = matches[0]
             profile = self.config.profiles[profile_name]
-            name = next((name for name, labels in slots.items() if required <= labels), None)
-            if name:
-                del slots[name]
+            choices = (
+                host_name for host_name in profile.hosts
+                if required <= labels_for(self.config, profile_name, host_name)
+            )
+            placement = place_job(
+                required, slots, choices,
+                lambda host_name: blocked_reason(self.config, host_name, profile_name, snapshots[host_name], leases),
+            )
+            if placement.idle_runner is not None:
+                continue
+            host_name = placement.host
+            if host_name is None:
+                reasons = [f"{host}: {reason}" for host, reason in placement.blocked.items()]
+                LOG.info("queued job=%s profile=%s reasons=%s", job["id"], profile_name, ", ".join(reasons) or "no matching host labels")
                 continue
 
-            reasons = []
-            for host_name in profile.hosts:
-                labels = labels_for(self.config, profile_name, host_name)
-                if not required <= labels:
+            tag = secrets.token_hex(12)
+            name = self.runner_name(tag)
+            leases[tag] = Lease(host_name, profile_name, job["id"], self.clock(), profile.label, profile.memory_mib, profile.disk_mib)
+            if self.apply:
+                self.store.save(leases)
+                jit = self.github.register(name, labels_for(self.config, profile_name, host_name))
+                try:
+                    self.worker(self.config.hosts[host_name], "start", tag=tag, profile=profile_name, jit=jit)
+                except RuntimeError:
+                    LOG.warning("worker_start_uncertain host=%s runner=%s", host_name, name)
+                    snapshots[host_name] = None
                     continue
-                reason = blocked_reason(self.config, host_name, profile_name, snapshots[host_name], leases)
-                if reason:
-                    reasons.append(f"{host_name}: {reason}")
-                    continue
-                tag = secrets.token_hex(12)
-                name = self.runner_name(tag)
-                leases[tag] = Lease(host_name, profile_name, job["id"], self.clock(), profile.label, profile.memory_mib, profile.disk_mib)
-                if self.apply:
-                    self.store.save(leases)
-                    jit = self.github.register(name, labels)
-                    try:
-                        self.worker(self.config.hosts[host_name], "start", tag=tag, profile=profile_name, jit=jit)
-                    except RuntimeError:
-                        LOG.warning("worker_start_uncertain host=%s runner=%s", host_name, name)
-                        snapshots[host_name] = None
-                        break
-                LOG.info("%s host=%s profile=%s queued_job=%s runner=%s", "lease_started" if self.apply else "would_start", host_name, profile_name, job["id"], name)
-                break
-            else:
-                LOG.info("queued job=%s profile=%s reasons=%s", job["id"], profile_name, ", ".join(reasons) or "no matching host labels")
+            LOG.info("%s host=%s profile=%s queued_job=%s runner=%s", "lease_started" if self.apply else "would_start", host_name, profile_name, job["id"], name)
