@@ -32,6 +32,7 @@ class Lease:
     disk_mib: int
     retired_at: float | None = None
     seen_busy: bool = False
+    worker_cleaned: bool = False
 
 
 class Store:
@@ -196,13 +197,15 @@ class Controller:
                     self.store.save(leases)
                 continue
             cleanup = None
-            if state == "finished":
+            if lease.worker_cleaned:
+                pass
+            elif state == "finished":
                 cleanup = "finish"
             elif now - lease.created_at < self.config.idle_seconds:
                 continue
             elif lease.seen_busy and state == "active":
                 continue
-            elif lease.retired_at is None and runner and runner["status"] == "online":
+            elif lease.retired_at is None and runner:
                 if lease.label in runner_labels(runner):
                     self.github.remove_label(runner["id"], lease.label)
                 lease.retired_at = now
@@ -212,15 +215,17 @@ class Controller:
                 continue
             elif state == "active":
                 cleanup = "retire"
-            if runner:
-                self.github.remove_runner(runner["id"])
-                runners.pop(name, None)
             if cleanup:
                 try:
                     self.worker(host, cleanup, tag=tag)
                 except RuntimeError:
                     LOG.warning("worker_cleanup_deferred host=%s runner=%s", lease.host, name)
                     continue
+                lease.worker_cleaned = True
+                self.store.save(leases)
+            if runner:
+                self.github.remove_runner(runner["id"])
+                runners.pop(name, None)
             del leases[tag]
             self.store.save(leases)
             snapshot["leases"].pop(tag, None)
@@ -233,7 +238,7 @@ class Controller:
             lease = managed.get(name)
             if (
                 runner["status"] == "online" and not runner["busy"]
-                and (lease is None or (lease.retired_at is None and not lease.seen_busy))
+                and (lease is None or (lease.retired_at is None and not lease.seen_busy and not lease.worker_cleaned))
             ):
                 slots[name] = runner_labels(runner)
         for tag, lease in leases.items():
@@ -244,7 +249,7 @@ class Controller:
             if (
                 (runner is None or runner["status"] != "online") and not (runner and runner["busy"])
                 and snapshot is not None and snapshot["leases"].get(tag) != "finished"
-                and not lease.seen_busy and lease.retired_at is None
+                and not lease.seen_busy and lease.retired_at is None and not lease.worker_cleaned
                 and profile is not None and profile.label == lease.label
                 and now - lease.created_at < self.config.idle_seconds
             ):

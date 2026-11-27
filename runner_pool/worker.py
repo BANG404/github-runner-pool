@@ -67,6 +67,8 @@ def read_config(path):
         if not isinstance(value, str) or not Path(value).is_absolute() or value == "/":
             raise ValueError(f"{key} must be an absolute path below the filesystem root.")
         paths.append(Path(value))
+    if paths[0].is_relative_to(paths[1]) or paths[1].is_relative_to(paths[0]):
+        raise ValueError("Worker state and the Runner distribution must use separate directories.")
     if not valid_string(config["runner_user"], USER) or not valid_string(config["slice"], SLICE):
         raise ValueError("Invalid runner_user or slice.")
     if not isinstance(config["profiles"], dict) or not config["profiles"]:
@@ -271,7 +273,7 @@ class Worker:
         if state == "active":
             if not retire or self.systemd.has_job(group):
                 raise RuntimeError("The Runner unit is still active.")
-            # The controller has already removed the routing label and registration.
+            # The controller has already drained the routing label on known registrations.
             # This guard catches an assignment that appeared during retirement checks.
             self.systemd.stop(unit)
             if self.systemd.show(unit)[0] == "active":

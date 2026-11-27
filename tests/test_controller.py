@@ -149,6 +149,39 @@ class ControllerTest(unittest.TestCase):
         self.worker.assert_any_call(self.config.hosts["first"], "retire", tag=TAG)
         self.assertEqual(self.controller.store.load(), {})
 
+    def test_worker_retirement_guard_preserves_github_registration(self):
+        self.add_lease(created_at=300, retired_at=800)
+        self.github.queue.return_value = []
+        name = self.controller.runner_name(TAG)
+        self.github.runners.return_value = {name: runner(profile_label=False)}
+        self.hosts["first"]["leases"][TAG] = "active"
+
+        def running_job(host, op, **kwargs):
+            if op == "retire":
+                raise RuntimeError("Runner.Worker is active")
+            return self.work(host, op, **kwargs)
+
+        self.worker.side_effect = running_job
+        with self.assertLogs("runner_pool.controller", level="WARNING"):
+            self.tick()
+        self.github.remove_runner.assert_not_called()
+        self.assertIn(TAG, self.controller.store.load())
+
+    def test_cleanup_state_persists_when_github_delete_fails(self):
+        self.add_lease()
+        self.github.queue.return_value = []
+        name = self.controller.runner_name(TAG)
+        self.github.runners.return_value = {name: runner()}
+        self.hosts["first"]["leases"][TAG] = "finished"
+        self.github.remove_runner.side_effect = RuntimeError("connection failure")
+        with self.assertRaisesRegex(RuntimeError, "connection failure"):
+            self.tick()
+        self.assertTrue(self.controller.store.load()[TAG].worker_cleaned)
+        self.hosts["first"]["leases"].clear()
+        self.github.remove_runner.side_effect = None
+        self.tick()
+        self.assertEqual(self.controller.store.load(), {})
+
     def test_finished_lease_reaps_exact_managed_registration(self):
         self.add_lease()
         self.github.queue.return_value = []

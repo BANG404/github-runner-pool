@@ -78,9 +78,9 @@ State and the GitHub API can disagree after a timeout. Keep the state
 directory for restart and recovery. Reconciliation uses the known lease,
 worker status and the corresponding registration to choose cleanup.
 A GitHub registration can appear idle while a job is being assigned. The
-controller removes the dispatch label, waits for a two-minute grace period,
-and removes the idle registration before asking the worker to stop. The
-worker checks for an executing job before it reclaims an active lease.
+controller removes the dispatch label and waits for a two-minute grace period.
+The worker checks for an executing job before reclaiming an active lease.
+The controller removes the stale registration once worker cleanup succeeds.
 
 Source code is stdlib Python. See [deployment](deployment.md) for the concrete
 systemd and SSH setup.
